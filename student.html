@@ -147,8 +147,8 @@ const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzCPm9LwQel_Rw7mk_5A
     <label>Class</label>
     <input id="studentClass" placeholder="e.g. Movers A2">
 
-    <button class="primary" id="startButton" onclick="startHomework()">
-      Start Homework
+    <button class="primary" id="startButton" onclick="startHomework()" disabled>
+      Loading homework...
     </button>
   </div>
 
@@ -159,6 +159,7 @@ const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzCPm9LwQel_Rw7mk_5A
 <p id="ieltsPartDisplay" class="hidden"></p>
 
     <div class="question-box">
+<h2 id="flyersPartTitle"></h2>
       <p id="questionNumber"></p>
 
       <img id="questionImage" class="question-image hidden">
@@ -221,6 +222,26 @@ let homeworkData = null;
 let currentQuestion = 0;
 let recordings = [];
 
+// Turns "30 seconds", "1 minute", "1.5 minutes", "2 minutes" into seconds.
+// (parseFloat alone read "30 seconds" as 30 minutes.)
+function parseDurationSeconds(text) {
+  const value = String(text || '').trim().toLowerCase();
+  const number = parseFloat(value);
+
+  if (!number || number <= 0) return 0;
+  if (value.indexOf('sec') !== -1) return Math.round(number);
+
+  return Math.round(number * 60);
+}
+
+function formatSeconds(totalSeconds) {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+
+  return String(minutes).padStart(2, '0') + ':' +
+    String(seconds).padStart(2, '0');
+}
+
 window.onload = async function() {
   try {
     const response = await fetch(SCRIPT_URL, {
@@ -234,7 +255,16 @@ window.onload = async function() {
       })
     });
 
+    if (!homeworkID) {
+      throw new Error('This link has no homework ID. Please ask your teacher for the full link.');
+    }
+
     const data = await response.json();
+
+    // Show the real error from the server (e.g. "Homework ID ... was not found").
+    if (data && data.success === false) {
+      throw new Error(data.error || 'The homework could not be loaded.');
+    }
 
     if (!data || !data.questions || data.questions.length === 0) {
       throw new Error("No homework questions were found.");
@@ -245,19 +275,35 @@ window.onload = async function() {
 
     document.getElementById('homeworkTitle').textContent = data.topic;
     document.getElementById('homeworkLevel').textContent = data.level;
-document.getElementById('ieltsPartDisplay').textContent =
-  data.level === 'IELTS' && data.ieltsPart ? 'IELTS ' + data.ieltsPart : '';
+    // The IELTS part label started hidden and was never shown.
+    const ieltsPartDisplay = document.getElementById('ieltsPartDisplay');
+    if (data.level === 'IELTS' && data.ieltsPart) {
+      ieltsPartDisplay.textContent = 'IELTS Speaking – ' + data.ieltsPart;
+      ieltsPartDisplay.classList.remove('hidden');
+    } else {
+      ieltsPartDisplay.classList.add('hidden');
+    }
+
     document.getElementById('studentDetails').classList.remove('hidden');
     document.getElementById('message').textContent = '';
 
+    const startButton = document.getElementById('startButton');
+    startButton.disabled = false;
+    startButton.textContent = 'Start Homework';
+
   } catch (error) {
+    document.getElementById('startButton').textContent = 'Homework not available';
     document.getElementById('message').textContent =
       'Unable to load homework: ' + error.message;
   }
 };
 
 function startHomework() {
-  
+  if (!homeworkData) {
+    alert('The homework is still loading. Please wait a moment.');
+    return;
+  }
+
   const name = document.getElementById('studentName').value.trim();
   const studentClass = document.getElementById('studentClass').value.trim();
 
@@ -274,6 +320,19 @@ function startHomework() {
 
 function showQuestion() {
   const question = homeworkData.questions[currentQuestion];
+
+const flyersParts = [
+  'Part 1 – Find the Differences',
+  'Part 2 – Information Exchange',
+  'Part 3 – Storytelling',
+  'Part 4 – Personal Questions'
+];
+
+  // Flyers test part names only make sense for Flyers homework.
+  document.getElementById('flyersPartTitle').textContent =
+    homeworkData.level === 'Flyers' && homeworkData.questions.length === 4
+      ? flyersParts[currentQuestion]
+      : '';
 
   document.getElementById('questionNumber').textContent =
     'Question ' + (currentQuestion + 1) + ' of ' + homeworkData.questions.length;
@@ -300,19 +359,24 @@ function showQuestion() {
 
   const image = document.getElementById('questionImage');
 
- if (question.pictureLink) {
-        const match = question.pictureLink.match(/\/d\/([^/]+)/);
+  // The server now sends pictureSrc (a direct image link); fall back to
+  // converting pictureLink in case an older server version answers.
+  let pictureSrc = question.pictureSrc || '';
 
+  if (!pictureSrc && question.pictureLink) {
+    const match = question.pictureLink.match(/\/d\/([^/?]+)/);
     if (match) {
-        const fileId = match[1];
-        image.src = 'https://drive.google.com/thumbnail?id=' + fileId + '&sz=w1000';
-        image.classList.remove('hidden');
-    } else {
-        image.classList.add('hidden');
+      pictureSrc = 'https://drive.google.com/thumbnail?id=' + match[1] + '&sz=w1000';
     }
-} else {
+  }
+
+  if (pictureSrc) {
+    image.src = pictureSrc;
+    image.classList.remove('hidden');
+  } else {
+    image.removeAttribute('src');
     image.classList.add('hidden');
-}
+  }
 
   document.getElementById('audioPlayback').classList.add('hidden');
   document.getElementById('retryButton').classList.add('hidden');
@@ -326,6 +390,12 @@ function showQuestion() {
     document.getElementById('retryButton').classList.remove('hidden');
     document.getElementById('recordButton').disabled = true;
   }
+  // Stop a preparation countdown left running on another question.
+  if (preparationInterval) {
+    clearInterval(preparationInterval);
+    preparationInterval = null;
+  }
+
   const preparationArea = document.getElementById('preparationArea');
 
   if (
@@ -335,13 +405,12 @@ function showQuestion() {
   ) {
     preparationArea.classList.remove('hidden');
 
-    const totalSeconds = Math.round(
-      parseFloat(homeworkData.preparationTime) * 60
-    );
+    // Older Part 2 homework has no preparation time saved: use 1 minute.
+    const totalSeconds =
+      parseDurationSeconds(homeworkData.preparationTime) || 60;
 
     document.getElementById('preparationTimer').textContent =
-      String(Math.floor(totalSeconds / 60)).padStart(2, '0') + ':' +
-      String(totalSeconds % 60).padStart(2, '0');
+      formatSeconds(totalSeconds);
 
     document.getElementById('preparationMessage').textContent = '';
     document.getElementById('startPreparationButton').disabled = false;
@@ -452,7 +521,7 @@ function startRecording() {
       document.getElementById('message').textContent = 'Recording in progress...';
 
       const question = homeworkData.questions[currentQuestion];
-      remainingSeconds = Math.round(parseFloat(question.timeLimit) * 60);
+      remainingSeconds = parseDurationSeconds(question.timeLimit) || 120;
 
       updateTimer();
 
@@ -489,9 +558,13 @@ let preparationInterval = null;
 let preparationSeconds = 0;
 
 function startPreparation() {
-  preparationSeconds = Math.round(
-    parseFloat(homeworkData.preparationTime) * 60
-  );
+  preparationSeconds =
+    parseDurationSeconds(homeworkData.preparationTime) || 60;
+
+  if (preparationInterval) {
+    clearInterval(preparationInterval);
+    preparationInterval = null;
+  }
 
   if (!preparationSeconds || preparationSeconds <= 0) {
     alert('Preparation time is not available.');
@@ -544,6 +617,11 @@ function stopRecording() {
 }
 
 function retryRecording() {
+  if (recordings[currentQuestion] && recordings[currentQuestion].uploaded) {
+    alert('This answer has already been sent to your teacher.');
+    return;
+  }
+
   if (recordings[currentQuestion] && recordings[currentQuestion].url) {
     URL.revokeObjectURL(recordings[currentQuestion].url);
   }
@@ -594,6 +672,15 @@ async function submitHomework() {
       const recording = recordings[i];
       const question = homeworkData.questions[i];
 
+      // Skip answers already uploaded, so pressing Submit again after a
+      // network error doesn't fail with "already submitted".
+      if (recording.uploaded) {
+        continue;
+      }
+
+      message.textContent = 'Uploading recording ' + (i + 1) +
+        ' of ' + homeworkData.questions.length + '...';
+
       const audioData = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result.split(',')[1]);
@@ -624,13 +711,21 @@ async function submitHomework() {
       if (!result.success) {
         throw new Error(result.error || 'Upload failed.');
       }
+
+      recording.uploaded = true;
     }
 
+    message.style.color = 'green';
     message.textContent = 'Success! Your homework has been submitted.';
     button.textContent = 'Submitted';
 
+    // Hide the questions so the homework can't be sent twice.
+    document.getElementById('homeworkArea').classList.add('hidden');
+
   } catch (error) {
-    message.textContent = 'Submission failed: ' + error.message;
+    message.style.color = 'red';
+    message.textContent = 'Submission failed: ' + error.message +
+      '. Please check your internet connection and press Submit again.';
     button.disabled = false;
     button.textContent = 'Submit Homework';
   }
