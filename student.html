@@ -2,6 +2,7 @@
 <!DOCTYPE html>
 <html>
 <head>
+<meta charset="utf-8">
   
 <base target="_top">
 <script>
@@ -81,6 +82,37 @@ const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzCPm9LwQel_Rw7mk_5A
       margin-top: 15px;
     }
 
+    .pause {
+      background: #f0a500;
+      color: white;
+      width: 100%;
+      margin-top: 10px;
+    }
+
+    .skip {
+      background: transparent;
+      color: #8a5a00;
+      border: 1px dashed #d8b46a;
+      width: 100%;
+      margin-top: 12px;
+    }
+
+    .skipped-note {
+      background: #fff6e0;
+      color: #8a5a00;
+      padding: 12px;
+      border-radius: 8px;
+      margin-top: 12px;
+      font-weight: bold;
+      text-align: center;
+    }
+
+    .paused-note {
+      text-align: center;
+      color: #b07800;
+      font-weight: bold;
+    }
+
     .stop {
       background: #c0392b;
       color: white;
@@ -147,10 +179,14 @@ const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzCPm9LwQel_Rw7mk_5A
     <p>Please enter your details.</p>
 
     <label>Student's Name</label>
-    <input id="studentName" placeholder="Enter your full name">
+    <input id="studentName" placeholder="Enter your full name" autocomplete="off">
 
     <label>Class</label>
     <input id="studentClass" placeholder="e.g. Movers A2">
+
+    <label>Student ID</label>
+    <input id="studentID" placeholder="e.g. STU048" autocomplete="off">
+    <p style="margin:6px 0 0;font-size:13px;color:#667">Your ID is on your Student Hub page. Ask your teacher if you don't know it.</p>
 
     <button class="primary" id="startButton" onclick="startHomework()" disabled>
       Loading homework...
@@ -189,6 +225,16 @@ const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzCPm9LwQel_Rw7mk_5A
         Start Recording
       </button>
 
+      <button class="pause hidden" id="pauseButton" onclick="togglePause()">
+        Pause
+      </button>
+
+      <p id="pausedNote" class="paused-note hidden">Paused. Press Resume to continue the same recording.</p>
+
+      <button class="secondary hidden" id="restartButton" onclick="restartRecording()" style="width:100%;margin-top:10px">
+        Start again from the beginning
+      </button>
+
       <button class="stop" id="stopButton" onclick="stopRecording()" disabled>
         Stop Recording
       </button>
@@ -197,6 +243,14 @@ const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzCPm9LwQel_Rw7mk_5A
 
       <button class="secondary hidden" id="retryButton" onclick="retryRecording()">
         Record Again
+      </button>
+
+      <div id="skippedNote" class="skipped-note hidden">
+        This question is skipped. It will be sent to your teacher as "not answered".
+      </div>
+
+      <button class="skip" id="skipButton" onclick="skipQuestion()">
+        Skip this question
       </button>
     </div>
 
@@ -217,6 +271,10 @@ const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzCPm9LwQel_Rw7mk_5A
   </div>
 
   <div id="message"></div>
+
+  <button class="primary hidden" id="nextStudentButton" onclick="nextStudent()">
+    Next student
+  </button>
 
 </div>
 
@@ -248,6 +306,11 @@ function formatSeconds(totalSeconds) {
 }
 
 window.onload = async function() {
+  // Browsers can refill the boxes after a reload: start each student empty.
+  ['studentName', 'studentClass', 'studentID'].forEach(function(id) {
+    document.getElementById(id).value = '';
+  });
+  try { document.getElementById('studentClass').value = sessionStorage.getItem('speakingLastClass') || ''; } catch (e) {}
   try {
     const response = await fetch(SCRIPT_URL, {
       method: 'POST',
@@ -317,10 +380,32 @@ function startHomework() {
     return;
   }
 
+  // Student ID: tidy it up (stu 048 -> STU048). Without one, the student may
+  // still continue; the teacher sees "No Student ID" and adds it later.
+  const idInput = document.getElementById('studentID');
+  idInput.value = cleanStudentID(idInput.value);
+  if (!idInput.value) {
+    const goOn = confirm('You have not entered your Student ID.\n\n' +
+      'Press Cancel to type it, or OK to continue without it (your teacher will add it).');
+    if (!goOn) { idInput.focus(); return; }
+  }
+
   document.getElementById('studentDetails').classList.add('hidden');
   document.getElementById('homeworkArea').classList.remove('hidden');
 
   showQuestion();
+}
+
+// Mock tests on one device: start again for the next student, with the
+// name, ID and recordings cleared.
+function nextStudent() {
+  // The class usually stays the same, so keep it for the next student.
+  try { sessionStorage.setItem('speakingLastClass', document.getElementById('studentClass').value); } catch (e) {}
+  window.location.reload();
+}
+
+function cleanStudentID(value) {
+  return String(value || '').replace(/\s+/g, '').toUpperCase();
 }
 
 function showQuestion() {
@@ -349,6 +434,17 @@ const flyersParts = [
 
   document.getElementById('timeLimit').textContent =
     'Recording time: ' + question.timeLimit;
+
+  // IELTS part for this question: its own part (Part 2 + Part 3 in one
+  // homework), or the homework's part for older homework.
+  const ieltsPartDisplay = document.getElementById('ieltsPartDisplay');
+  const part = questionPart(question);
+  if (homeworkData.level === 'IELTS' && part) {
+    ieltsPartDisplay.textContent = 'IELTS Speaking – ' + part;
+    ieltsPartDisplay.classList.remove('hidden');
+  } else {
+    ieltsPartDisplay.classList.add('hidden');
+  }
 
   document.getElementById('previousButton').disabled = currentQuestion === 0;
 
@@ -387,8 +483,24 @@ const flyersParts = [
   document.getElementById('retryButton').classList.add('hidden');
   document.getElementById('recordButton').disabled = false;
   document.getElementById('timer').textContent = '00:00';
+  document.getElementById('pauseButton').classList.add('hidden');
+  document.getElementById('pausedNote').classList.add('hidden');
+  document.getElementById('restartButton').classList.add('hidden');
 
-  if (recordings[currentQuestion]) {
+  const skipped = !!(recordings[currentQuestion] && recordings[currentQuestion].skipped);
+  document.getElementById('skippedNote').classList.toggle('hidden', !skipped);
+  document.getElementById('skipButton').classList.toggle('hidden', !!recordings[currentQuestion]);
+
+  if (skipped) {
+    // "Answer this question" clears the skip so the student can record.
+    document.getElementById('retryButton').textContent = 'Answer this question';
+    document.getElementById('retryButton').classList.remove('hidden');
+    document.getElementById('recordButton').disabled = true;
+  } else {
+    document.getElementById('retryButton').textContent = 'Record Again';
+  }
+
+  if (recordings[currentQuestion] && !skipped) {
     const audio = document.getElementById('audioPlayback');
     audio.src = recordings[currentQuestion].url;
     audio.classList.remove('hidden');
@@ -403,16 +515,12 @@ const flyersParts = [
 
   const preparationArea = document.getElementById('preparationArea');
 
-  if (
-    homeworkData.level === 'IELTS' &&
-    homeworkData.ieltsPart === 'Part 2' &&
-    !recordings[currentQuestion]
-  ) {
+  const prepSeconds = questionPrepSeconds(question);
+
+  if (prepSeconds > 0 && !recordings[currentQuestion]) {
     preparationArea.classList.remove('hidden');
 
-    // Older Part 2 homework has no preparation time saved: use 1 minute.
-    const totalSeconds =
-      parseDurationSeconds(homeworkData.preparationTime) || 60;
+    const totalSeconds = prepSeconds;
 
     document.getElementById('preparationTimer').textContent =
       formatSeconds(totalSeconds);
@@ -424,6 +532,40 @@ const flyersParts = [
   } else {
     preparationArea.classList.add('hidden');
   }
+}
+
+// The IELTS part of one question: set per question, or the homework's part.
+function questionPart(question) {
+  return String(question.part || homeworkData.ieltsPart || '').trim();
+}
+
+// Preparation time for one question, in seconds (0 = no preparation).
+// A question's own preparation time wins ("None" means no preparation).
+// Older IELTS Part 2 homework uses the homework's time, or 1 minute.
+function questionPrepSeconds(question) {
+  const own = String(question.preparationTime || '').trim();
+  if (own) return parseDurationSeconds(own);
+  if (homeworkData.level === 'IELTS' && homeworkData.ieltsPart === 'Part 2') {
+    return parseDurationSeconds(homeworkData.preparationTime) || 60;
+  }
+  return 0;
+}
+
+// Skip: a slow student can move on. Skipped questions are sent as "not answered".
+function skipQuestion() {
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') return;
+  if (preparationInterval) {
+    clearInterval(preparationInterval);
+    preparationInterval = null;
+  }
+  recordings[currentQuestion] = { skipped: true };
+  document.getElementById('message').textContent =
+    'Question ' + (currentQuestion + 1) + ' skipped.';
+
+  if (currentQuestion < homeworkData.questions.length - 1) {
+    currentQuestion++;
+  }
+  showQuestion();
 }
 
 function previousQuestion() {
@@ -484,6 +626,15 @@ function startRecording() {
       };
 
       mediaRecorder.onstop = function() {
+        // "Start again": throw this attempt away and record from zero.
+        if (discardRecording) {
+          discardRecording = false;
+          stream.getTracks().forEach(function(track) { track.stop(); });
+          recordingStream = null;
+          startRecording();
+          return;
+        }
+
         const audioBlob = new Blob(audioChunks, {
           type: mediaRecorder.mimeType || 'audio/webm'
         });
@@ -518,8 +669,15 @@ function startRecording() {
       };
 
       mediaRecorder.start();
+      isPaused = false;
 
       document.getElementById('recordButton').disabled = true;
+      document.getElementById('skipButton').classList.add('hidden');
+      const pauseButton = document.getElementById('pauseButton');
+      pauseButton.textContent = 'Pause';
+      // Older browsers can't pause a recording; then the button stays hidden.
+      pauseButton.classList.toggle('hidden', typeof mediaRecorder.pause !== 'function');
+      document.getElementById('restartButton').classList.remove('hidden');
       document.getElementById('stopButton').disabled = false;
       document.getElementById('previousButton').disabled = true;
       document.getElementById('nextButton').disabled = true;
@@ -529,15 +687,7 @@ function startRecording() {
       remainingSeconds = parseDurationSeconds(question.timeLimit) || 120;
 
       updateTimer();
-
-      timerInterval = setInterval(function() {
-        remainingSeconds--;
-        updateTimer();
-
-        if (remainingSeconds <= 0) {
-          stopRecording();
-        }
-      }, 1000);
+      startRecordingTimer();
     })
    .catch(function(error) {
   console.error('Microphone error:', error.name, error.message);
@@ -549,6 +699,57 @@ function startRecording() {
   );
 });
 
+}
+
+let isPaused = false;
+let discardRecording = false;
+
+// Throws away the current attempt and starts this question again with a full timer.
+function restartRecording() {
+  if (!mediaRecorder || mediaRecorder.state === 'inactive') return;
+  if (!confirm('Start this question again from the beginning? The recording so far will be deleted.')) return;
+  discardRecording = true;
+  stopRecording();
+  document.getElementById('message').textContent = 'Starting again...';
+}
+
+function startRecordingTimer() {
+  if (timerInterval) clearInterval(timerInterval);
+  timerInterval = setInterval(function() {
+    remainingSeconds--;
+    updateTimer();
+
+    if (remainingSeconds <= 0) {
+      stopRecording();
+    }
+  }, 1000);
+}
+
+// Pause stops the microphone recording AND the timer, so the teacher can
+// help without it being recorded. Resume continues the same recording.
+function togglePause() {
+  if (!mediaRecorder || mediaRecorder.state === 'inactive') return;
+  const pauseButton = document.getElementById('pauseButton');
+  const note = document.getElementById('pausedNote');
+
+  if (mediaRecorder.state === 'recording') {
+    mediaRecorder.pause();
+    isPaused = true;
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+    }
+    pauseButton.textContent = 'Resume';
+    note.classList.remove('hidden');
+    document.getElementById('message').textContent = 'Recording paused.';
+  } else if (mediaRecorder.state === 'paused') {
+    mediaRecorder.resume();
+    isPaused = false;
+    startRecordingTimer();
+    pauseButton.textContent = 'Pause';
+    note.classList.add('hidden');
+    document.getElementById('message').textContent = 'Recording in progress...';
+  }
 }
 
 function updateTimer() {
@@ -612,9 +813,14 @@ function stopRecording() {
     timerInterval = null;
   }
 
-  if (mediaRecorder && mediaRecorder.state === 'recording') {
+  // Also stops a paused recording.
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
     mediaRecorder.stop();
   }
+  isPaused = false;
+  document.getElementById('pauseButton').classList.add('hidden');
+  document.getElementById('restartButton').classList.add('hidden');
+  document.getElementById('pausedNote').classList.add('hidden');
 
   document.getElementById('stopButton').disabled = true;
   document.getElementById('previousButton').disabled = false;
@@ -626,6 +832,8 @@ function retryRecording() {
     alert('This answer has already been sent to your teacher.');
     return;
   }
+
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') return;
 
   if (recordings[currentQuestion] && recordings[currentQuestion].url) {
     URL.revokeObjectURL(recordings[currentQuestion].url);
@@ -639,9 +847,14 @@ function retryRecording() {
   playback.classList.add('hidden');
 
   document.getElementById('retryButton').classList.add('hidden');
+  document.getElementById('skippedNote').classList.add('hidden');
+  document.getElementById('skipButton').classList.remove('hidden');
   document.getElementById('recordButton').disabled = false;
   document.getElementById('timer').textContent = '00:00';
   document.getElementById('message').textContent = '';
+
+  // Show the preparation countdown again if this question has one.
+  showQuestion();
 }
 
 
@@ -662,9 +875,24 @@ async function submitHomework() {
     return;
   }
 
-  if (recordings.length !== homeworkData.questions.length ||
-      recordings.some(recording => !recording || !recording.blob)) {
-    alert('Please record an answer for every question before submitting.');
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    alert('Please stop the recording first.');
+    return;
+  }
+
+  // Questions with no recording are sent as skipped ("not answered").
+  const missing = [];
+  homeworkData.questions.forEach(function(q, i) {
+    if (!recordings[i] || (!recordings[i].blob && !recordings[i].skipped)) missing.push(i + 1);
+  });
+  if (missing.length) {
+    const ok = confirm('Question ' + missing.join(', ') + ' has no recording.\n\n' +
+      'Press OK to submit anyway (it will be marked "not answered"), or Cancel to go back and record it.');
+    if (!ok) return;
+    missing.forEach(function(n) { recordings[n - 1] = { skipped: true }; });
+  }
+  if (recordings.every(function(r) { return r && r.skipped; })) {
+    alert('Please record at least one answer before submitting.');
     return;
   }
 
@@ -686,6 +914,31 @@ async function submitHomework() {
       message.textContent = 'Uploading recording ' + (i + 1) +
         ' of ' + homeworkData.questions.length + '...';
 
+      if (recording.skipped) {
+        const skipResponse = await fetch(SCRIPT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'saveAudioSubmission',
+            submissionData: {
+              hwID: homeworkID,
+              questionID: question.questionID,
+              studentName: name,
+              studentClass: studentClass,
+              studentID: cleanStudentID(document.getElementById('studentID').value),
+              skipped: true
+            }
+          })
+        });
+        const skipResult = await skipResponse.json();
+        // An older server can't save skips yet: don't block the real recordings.
+        if (!skipResult.success && !/missing/i.test(skipResult.error || '')) {
+          throw new Error(skipResult.error || 'Upload failed.');
+        }
+        recording.uploaded = true;
+        continue;
+      }
+
       const audioData = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result.split(',')[1]);
@@ -705,6 +958,7 @@ async function submitHomework() {
             questionID: question.questionID,
             studentName: name,
             studentClass: studentClass,
+            studentID: cleanStudentID(document.getElementById('studentID').value),
             audioData: audioData,
             mimeType: recording.blob.type || 'audio/webm'
           }
@@ -726,6 +980,7 @@ async function submitHomework() {
 
     // Hide the questions so the homework can't be sent twice.
     document.getElementById('homeworkArea').classList.add('hidden');
+    document.getElementById('nextStudentButton').classList.remove('hidden');
 
   } catch (error) {
     message.style.color = 'red';
